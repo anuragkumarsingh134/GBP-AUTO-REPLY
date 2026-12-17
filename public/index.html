@@ -1,0 +1,104 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>GBP Review Dashboard — NEW G K COLLECTIONS</title>
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <header class="topbar">
+      <div class="brand">
+        <div class="brand-badge">GBP</div>
+        <div>
+          <h1 id="businessName">NEW G K COLLECTIONS</h1>
+          <div class="meta-row">
+            <span id="statusPill" class="pill pill-idle">Connecting...</span>
+            <span class="meta-text">Model: <code id="modelBadge">-</code></span>
+            <span class="meta-text">Last run: <span id="lastRunAt">Never</span></span>
+          </div>
+        </div>
+      </div>
+
+      <div class="topbar-actions">
+        <button id="refreshBtn" class="btn btn-secondary" type="button">Refresh Reviews</button>
+        <button id="watchToggleBtn" class="btn btn-success" type="button">Start Watching</button>
+        <a id="googleReviewsLink" class="btn btn-outline" href="https://business.google.com/" target="_blank" rel="noopener noreferrer">
+          Open on Google
+        </a>
+      </div>
+    </header>
+
+    <div id="errorBanner" class="banner banner-error hidden"></div>
+
+    <section class="stats-grid" aria-label="Review Summary">
+      <button class="stat-card" data-filter="all" type="button">
+        <span class="stat-label">Total Fetched</span>
+        <strong id="statTotal" class="stat-value">0</strong>
+      </button>
+      <button class="stat-card stat-alert" data-filter="low-unreplied" type="button">
+        <span class="stat-label">Low Rating Alerts (1–3★)</span>
+        <strong id="statLowUnreplied" class="stat-value">0</strong>
+      </button>
+      <button class="stat-card" data-filter="unreplied" type="button">
+        <span class="stat-label">Total Unreplied</span>
+        <strong id="statUnreplied" class="stat-value">0</strong>
+      </button>
+      <button class="stat-card" data-filter="positive-unreplied" type="button">
+        <span class="stat-label">Positive Unreplied (4–5★)</span>
+        <strong id="statPositiveUnreplied" class="stat-value">0</strong>
+      </button>
+      <button class="stat-card" data-filter="replied" type="button">
+        <span class="stat-label">Replied</span>
+        <strong id="statReplied" class="stat-value">0</strong>
+      </button>
+    </section>
+
+    <main class="main-layout">
+      <section class="reviews-panel">
+        <div class="controls-bar">
+          <div class="filter-tabs" role="tablist" aria-label="Filter reviews">
+            <button class="tab active" data-filter="all" type="button">All</button>
+            <button class="tab" data-filter="low-unreplied" type="button">Low Alerts (1–3★)</button>
+            <button class="tab" data-filter="unreplied" type="button">Unreplied</button>
+            <button class="tab" data-filter="positive-unreplied" type="button">4–5★ Unreplied</button>
+            <button class="tab" data-filter="replied" type="button">Replied</button>
+          </div>
+
+          <div class="search-sort">
+            <input
+              id="searchInput"
+              class="input"
+              type="search"
+              placeholder="Search reviewer or comment..."
+              aria-label="Search reviews"
+            />
+            <select id="sortSelect" class="select" aria-label="Sort reviews">
+              <option value="newest">Newest first</option>
+              <option value="oldest">Oldest first</option>
+              <option value="lowest">Lowest rating</option>
+              <option value="highest">Highest rating</option>
+            </select>
+          </div>
+        </div>
+
+        <div id="resultsCount" class="results-count">Loading reviews...</div>
+        <div id="reviewsList" class="reviews-list"></div>
+      </section>
+
+      <aside class="logs-panel">
+        <div class="logs-header">
+          <h2>Activity &amp; Alerts Log</h2>
+          <span id="lastStatsBadge" class="meta-text"></span>
+        </div>
+        <div id="logsList" class="logs-list"></div>
+      </aside>
+    </main>
+  </div>
+
+  <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
+
+  <script src="/app.js" type="module"></script>
+</body>
+</html>
