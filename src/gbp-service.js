@@ -5,9 +5,21 @@ import {
   OAUTH_TOKEN_URL,
   POSITIVE_RATINGS,
 } from './config.js';
+import { createDataStore } from './data-store.js';
 
 const MAX_LOG_ENTRIES = 150;
 const AUTO_REPLY_DELAY_MS = 250;
+
+const TONE_STYLES = [
+  'grateful & concise — brief, warm appreciation with zero fluff',
+  'enthusiastic & friendly — upbeat, joyful energy from the store team',
+  'appreciative & specific — warmly highlight the exact product or service detail they praised',
+  'warm & welcoming — personal boutique-owner touch inviting them back again soon',
+  'gracious & attentive — thoughtful thanks celebrating their style and visit',
+];
+
+const COMPLAINT_FALLBACK_PATTERN =
+  /\b(expensive|pricey|costly|overpriced|high price|stock|out of stock|limited|size|sizing|fitting|fit|wait|waiting|slow|rude|staff|service|issue|problem|improve|improvement|less|missing|disappoint|could be|needs|crowd|parking|exchange|return)\b/i;
 
 function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
@@ -22,28 +34,50 @@ export function sanitizeReplyText(rawText) {
   return cleaned;
 }
 
-function buildPositiveReplyPrompt(businessName, review) {
+function buildPositiveReplyPrompt(businessName, review, options = {}) {
   const reviewerName = review.reviewer?.displayName?.trim() || '';
   const ratingLabel = review.starRating === 'FIVE' ? '5-star' : '4-star';
   const comment = review.comment?.trim() || '';
+  const toneStyle = options.toneStyle || TONE_STYLES[0];
+  const recentReplies = Array.isArray(options.recentReplies) ? options.recentReplies.slice(0, 5) : [];
 
-  return [
-    `You are the owner of "${businessName}". Write a warm, soft, appreciative owner reply to a customer's ${ratingLabel} Google review.`,
+  const lines = [
+    `You are the owner of "${businessName}". Write a natural, warm owner reply to a customer's ${ratingLabel} Google review.`,
+    `Tone style for this reply: ${toneStyle}.`,
     'Strict rules:',
-    '1. Maximum 2 sentences.',
-    '2. Mention the customer\'s first name naturally ONLY if it looks like a real human name (skip usernames with numbers like "Yamuna123", handles, or non-name placeholders).',
+    '1. Maximum 2 sentences (3 sentences max ONLY if addressing a specific 4-star suggestion).',
+    '2. ANTI-REPETITION: Do NOT start with generic overused openers like "Thank you so much for...", "Thank you for...", or "Thanks so much for...". Use a fresh, varied opening.',
+    '3. Mention the customer\'s first name naturally ONLY if it looks like a real human name (skip usernames with numbers like "Yamuna123", handles, or non-name placeholders).',
     comment
-      ? '3. Reference their comment naturally without repeating it word-for-word.'
-      : `3. They left only a star rating with no written comment, so thank them warmly for visiting and supporting ${businessName}.`,
+      ? '4. Naturally reference concrete details from their review (such as kurtis, leggings, fabric quality, pricing, collection, sizing, or staff) without keyword stuffing or sounding robotic.'
+      : `4. They left only a star rating with no written comment, so appreciate their visit and support for ${businessName} warmly with a fresh opening.`,
+    comment
+      ? '5. LANGUAGE MATCHING: Detect the language and script of the customer\'s review (English, Telugu, Hindi, or Romanized Hinglish/Telugish) and reply in that exact matching language and style.'
+      : '5. Reply in natural, warm English.',
     review.starRating === 'FOUR'
-      ? '4. Because this is a 4-star review, thank them warmly and express hope that their next visit is even better.'
-      : '4. Keep the tone genuine, gracious, and welcoming.',
-    '5. Return plain text only — no surrounding quotation marks, no emojis overload, and no markdown.',
+      ? '6. Because this is a 4-star review, stay gracious, acknowledge any suggestion constructively if present, and express hope that their next visit is even better.'
+      : '6. Keep the tone genuine, human, and welcoming.',
+    '7. Return plain text only — no surrounding quotation marks, no emoji overload, and no markdown.',
+  ];
+
+  if (recentReplies.length > 0) {
+    lines.push(
+      '',
+      'Do NOT reuse similar openings, sentence structures, or phrasing from these recent replies:'
+    );
+    recentReplies.forEach((prev, idx) => {
+      lines.push(`- Recent ${idx + 1}: ${prev}`);
+    });
+  }
+
+  lines.push(
     '',
     `Customer display name: ${reviewerName || '(Anonymous)'}`,
     `Star rating: ${review.starRating}`,
-    `Customer comment: ${comment || '(No written comment)'}`,
-  ].join('\n');
+    `Customer comment: ${comment || '(No written comment)'}`
+  );
+
+  return lines.join('\n');
 }
 
 function buildLowRatingDraftPrompt(businessName, review) {
@@ -55,9 +89,12 @@ function buildLowRatingDraftPrompt(businessName, review) {
     'Strict rules:',
     '1. Maximum 3 sentences.',
     '2. Mention the customer\'s first name naturally ONLY if it looks like a real human name (skip usernames with numbers, handles, or non-name placeholders).',
-    '3. Apologize sincerely for their experience, acknowledge their feedback without arguing, and invite them to contact the store directly so you can make things right.',
-    '4. Do not invent facts, refund promises, or phone numbers/emails that were not provided.',
-    '5. Return plain text only — no surrounding quotation marks, no emojis, and no markdown.',
+    '3. Apologize sincerely for their experience, acknowledge their feedback without arguing, and invite them to contact or visit the store directly so you can make things right.',
+    comment
+      ? '4. Match the language/style of the customer\'s review (English, Telugu, Hindi, or natural Hinglish/Telugish).'
+      : '4. Write in natural, calm English.',
+    '5. Do not invent facts, refund promises, or phone numbers/emails that were not provided.',
+    '6. Return plain text only — no surrounding quotation marks, no emojis, and no markdown.',
     '',
     `Customer display name: ${reviewerName || '(Anonymous)'}`,
     `Star rating: ${review.starRating}`,
@@ -65,10 +102,44 @@ function buildLowRatingDraftPrompt(businessName, review) {
   ].join('\n');
 }
 
-export function createGbpService(config) {
+function buildComplaintDetectionPrompt(businessName, review) {
+  const comment = review.comment?.trim() || '';
+  return [
+    `Analyze this 4-star Google review for "${businessName}" (a clothing/apparel store).`,
+    'Determine if the written review contains any complaint, dissatisfaction, negative remark, or constructive criticism/suggestion (e.g., high prices, limited stock, sizing issues, waiting time, service/staff issue, quality concern).',
+    'Purely positive praise (e.g., "Good collection and nice staff") is NOT a complaint.',
+    'Respond strictly with valid JSON only: {"hasComplaint": boolean, "reason": "short 3-8 word summary or empty string"}',
+    '',
+    `Review text: ${comment}`,
+  ].join('\n');
+}
+
+function parseJsonObjectSafe(rawText) {
+  const trimmed = (rawText || '').trim();
+  const stripped = trimmed
+    .replace(/^```json\s*/i, '')
+    .replace(/^```\s*/i, '')
+    .replace(/\s*```$/i, '')
+    .trim();
+  try {
+    return JSON.parse(stripped);
+  } catch {
+    const match = stripped.match(/\{[\s\S]*\}/);
+    if (!match) return null;
+    try {
+      return JSON.parse(match[0]);
+    } catch {
+      return null;
+    }
+  }
+}
+
+export function createGbpService(config, providedStore = null) {
   const ai = new GoogleGenAI({ apiKey: config.geminiApiKey });
+  const dataStore = providedStore || createDataStore(config.dataDir);
 
   let schedulerTask = null;
+  let toneIndex = 0;
 
   const state = {
     isWatching: false,
@@ -80,7 +151,18 @@ export function createGbpService(config) {
     lastStats: null,
     reviews: [],
     logs: [],
+    settings: { holdFourStarComplaints: true },
+    pendingApprovals: [],
+    recentRepliesCount: 0,
   };
+
+  async function initPersistence() {
+    await dataStore.ensureDir();
+    state.settings = await dataStore.getSettings();
+    state.pendingApprovals = await dataStore.getPendingApprovals();
+    const recent = await dataStore.getRecentReplies();
+    state.recentRepliesCount = recent.length;
+  }
 
   function attachScheduler(task) {
     schedulerTask = task;
@@ -178,7 +260,7 @@ export function createGbpService(config) {
     return allReviews;
   }
 
-  async function generateContentWithRetry(prompt, maxAttempts = 3) {
+  async function generateContentWithRetry(prompt, extraConfig = {}, maxAttempts = 3) {
     let lastError;
     for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
       try {
@@ -186,7 +268,8 @@ export function createGbpService(config) {
           model: config.geminiModel,
           contents: prompt,
           config: {
-            temperature: 0.7,
+            temperature: 0.75,
+            ...extraConfig,
           },
         });
         return response;
@@ -205,10 +288,41 @@ export function createGbpService(config) {
     throw lastError;
   }
 
+  async function detectFourStarComplaint(review) {
+    const comment = review.comment?.trim() || '';
+    if (!comment) {
+      return { hasComplaint: false, reason: '' };
+    }
+
+    try {
+      const prompt = buildComplaintDetectionPrompt(config.businessName, review);
+      const response = await generateContentWithRetry(prompt, { temperature: 0.1 });
+      const parsed = parseJsonObjectSafe(response.text);
+      if (parsed && typeof parsed.hasComplaint === 'boolean') {
+        return {
+          hasComplaint: parsed.hasComplaint,
+          reason: typeof parsed.reason === 'string' ? parsed.reason.trim() : '',
+        };
+      }
+    } catch (err) {
+      log('WARN', `Gemini complaint check fallback triggered for ${review.name}: ${err.message}`);
+    }
+
+    const matched = comment.match(COMPLAINT_FALLBACK_PATTERN);
+    return {
+      hasComplaint: Boolean(matched),
+      reason: matched ? `Mentions "${matched[0]}"` : '',
+    };
+  }
+
   async function generateReplyDraft(review) {
     const isPositive = POSITIVE_RATINGS.has(review.starRating);
+    const recentReplies = await dataStore.getRecentReplies();
+    const toneStyle = TONE_STYLES[toneIndex % TONE_STYLES.length];
+    toneIndex = (toneIndex + 1) % TONE_STYLES.length;
+
     const prompt = isPositive
-      ? buildPositiveReplyPrompt(config.businessName, review)
+      ? buildPositiveReplyPrompt(config.businessName, review, { toneStyle, recentReplies })
       : buildLowRatingDraftPrompt(config.businessName, review);
 
     const response = await generateContentWithRetry(prompt);
@@ -270,6 +384,11 @@ export function createGbpService(config) {
     return updated;
   }
 
+  async function recordPublishedReply(replyText) {
+    const updated = await dataStore.addRecentReply(replyText);
+    state.recentRepliesCount = updated.length;
+  }
+
   async function notifyLowRating(review) {
     const reviewerName = review.reviewer?.displayName?.trim() || 'Anonymous';
     const starRating = review.starRating || 'UNKNOWN';
@@ -324,6 +443,7 @@ export function createGbpService(config) {
       totalFetched: 0,
       unreplied: 0,
       replied: 0,
+      pendingApprovals: 0,
       lowRatingAlerts: 0,
       skippedUnknownRating: 0,
       errors: 0,
@@ -331,6 +451,11 @@ export function createGbpService(config) {
 
     try {
       log('INFO', `Starting review check for "${config.businessName}" (${config.locationId})...`);
+
+      const settings = await dataStore.getSettings();
+      state.settings = settings;
+      let approvals = await dataStore.getPendingApprovals();
+      state.pendingApprovals = approvals;
 
       const accessToken = await refreshAccessToken();
       const reviews = await fetchAllReviews(accessToken);
@@ -358,6 +483,43 @@ export function createGbpService(config) {
         const reviewLabel = review.name || review.reviewId || 'unknown-review';
         try {
           if (POSITIVE_RATINGS.has(review.starRating)) {
+            const existingApproval = approvals.find((item) => item.reviewName === review.name);
+            if (existingApproval && (existingApproval.status === 'pending' || existingApproval.status === 'dismissed')) {
+              log('INFO', `Skipping ${reviewLabel} (already ${existingApproval.status} in approval queue).`);
+              continue;
+            }
+
+            if (
+              settings.holdFourStarComplaints &&
+              review.starRating === 'FOUR' &&
+              Boolean(review.comment?.trim())
+            ) {
+              const complaintCheck = await detectFourStarComplaint(review);
+              if (complaintCheck.hasComplaint) {
+                const draftReply = await generateReplyDraft(review);
+                const entry = {
+                  reviewName: review.name,
+                  reviewerName: review.reviewer?.displayName?.trim() || 'Anonymous',
+                  starRating: review.starRating,
+                  comment: review.comment.trim(),
+                  createTime: review.createTime || review.updateTime || null,
+                  draftReply,
+                  flagReason: complaintCheck.reason || 'Written feedback/suggestion detected',
+                  flaggedAt: new Date().toISOString(),
+                  status: 'pending',
+                };
+                approvals = [entry, ...approvals.filter((item) => item.reviewName !== review.name)];
+                await dataStore.savePendingApprovals(approvals);
+                state.pendingApprovals = approvals;
+                stats.pendingApprovals += 1;
+                log('WARN', `[PENDING_APPROVAL] Held 4-star review ${reviewLabel} for approval`, {
+                  reviewer: entry.reviewerName,
+                  reason: entry.flagReason,
+                });
+                continue;
+              }
+            }
+
             const replyText = await generateReplyDraft(review);
             if (!state.isWatching) {
               log('INFO', 'Auto-watching stopped; halting remaining auto-replies.');
@@ -365,6 +527,7 @@ export function createGbpService(config) {
             }
             const published = await publishReviewReply(accessToken, review.name, replyText);
             updateCachedReviewReply(review.name, replyText, published);
+            await recordPublishedReply(replyText);
             stats.replied += 1;
             log('INFO', `Replied to ${review.starRating} review ${reviewLabel}`, {
               reviewer: review.reviewer?.displayName || 'Anonymous',
@@ -406,12 +569,58 @@ export function createGbpService(config) {
     const accessToken = await refreshAccessToken();
     const apiResult = await publishReviewReply(accessToken, reviewName, trimmed);
     const updatedReview = updateCachedReviewReply(reviewName, trimmed, apiResult);
+    await recordPublishedReply(trimmed);
+
+    // Clear from pending approvals if it was queued
+    const approvals = await dataStore.getPendingApprovals();
+    const filtered = approvals.filter((item) => item.reviewName !== reviewName);
+    if (filtered.length !== approvals.length) {
+      await dataStore.savePendingApprovals(filtered);
+      state.pendingApprovals = filtered;
+    }
 
     log('INFO', `Published manual reply to ${reviewName}`, {
       replyText: trimmed,
     });
 
     return updatedReview;
+  }
+
+  async function approvePendingReply(reviewName, comment) {
+    const updatedReview = await publishManualReply(reviewName, comment);
+    return {
+      review: updatedReview,
+      pendingApprovals: getActivePendingApprovals(),
+    };
+  }
+
+  async function dismissPendingApproval(reviewName) {
+    const approvals = await dataStore.getPendingApprovals();
+    const existingIdx = approvals.findIndex((item) => item.reviewName === reviewName);
+    if (existingIdx === -1) {
+      throw new Error('Pending approval item not found.');
+    }
+
+    approvals[existingIdx] = {
+      ...approvals[existingIdx],
+      status: 'dismissed',
+      dismissedAt: new Date().toISOString(),
+    };
+    await dataStore.savePendingApprovals(approvals);
+    state.pendingApprovals = approvals;
+    log('INFO', `Dismissed 4-star pending approval for ${reviewName}`);
+    return getActivePendingApprovals();
+  }
+
+  async function updateSettings(partial) {
+    const next = await dataStore.saveSettings(partial);
+    state.settings = next;
+    log('INFO', 'Updated auto-reply settings.', next);
+    return next;
+  }
+
+  function getActivePendingApprovals() {
+    return state.pendingApprovals.filter((item) => item.status === 'pending');
   }
 
   function findReviewByName(reviewName) {
@@ -450,6 +659,7 @@ export function createGbpService(config) {
       lowRatingUnreplied,
       lowRatingTotal,
       positiveUnreplied,
+      pendingApprovals: getActivePendingApprovals().length,
     };
   }
 
@@ -460,6 +670,7 @@ export function createGbpService(config) {
       directReviewUrl: config.directReviewUrl,
       geminiModel: config.geminiModel,
       cronSchedule: config.cronSchedule,
+      healthCronSchedule: config.healthCronSchedule,
       port: config.port,
       isWatching: state.isWatching,
       isJobRunning: state.isJobRunning,
@@ -468,6 +679,9 @@ export function createGbpService(config) {
       lastFetchedAt: state.lastFetchedAt,
       lastError: state.lastError,
       lastStats: state.lastStats,
+      settings: state.settings,
+      pendingApprovals: getActivePendingApprovals(),
+      recentRepliesCount: state.recentRepliesCount,
       summary: computeSummary(),
       reviews: state.reviews,
       logs: state.logs,
@@ -496,8 +710,10 @@ export function createGbpService(config) {
   }
 
   return {
+    initPersistence,
     log,
     logError,
+    refreshAccessToken,
     attachScheduler,
     startWatching,
     stopWatching,
@@ -505,7 +721,11 @@ export function createGbpService(config) {
     processReviews,
     generateReplyDraft,
     publishManualReply,
+    approvePendingReply,
+    dismissPendingApproval,
+    updateSettings,
     findReviewByName,
     getPublicState,
+    detectFourStarComplaint,
   };
 }

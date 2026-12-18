@@ -10,7 +10,7 @@
   "scripts": {
     "start": "node index.js",
     "auth": "node auth-setup.js",
-    "check": "node --check index.js && node --check auth-setup.js && node --check src/config.js && node --check src/gbp-service.js && node --check src/server.js && node --check public/app.js"
+    "check": "node --check index.js && node --check auth-setup.js && node --check src/config.js && node --check src/data-store.js && node --check src/google-api-errors.js && node --check src/gbp-service.js && node --check src/analytics-service.js && node --check src/profile-service.js && node --check src/server.js && node --check public/app.js"
   },
   "keywords": [
     "google-business-profile",

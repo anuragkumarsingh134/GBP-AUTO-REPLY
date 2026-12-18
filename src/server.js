@@ -15,7 +15,7 @@ const MIME_TYPES = {
   '.png': 'image/png',
 };
 
-const MAX_JSON_BODY_BYTES = 64 * 1024;
+const MAX_JSON_BODY_BYTES = 128 * 1024;
 
 function sendJson(res, statusCode, payload) {
   const body = JSON.stringify(payload);
@@ -50,6 +50,17 @@ async function readJsonBody(req) {
   }
 }
 
+function isValidReviewName(config, reviewName) {
+  const expectedPrefix = `${config.accountId}/${config.locationId}/reviews/`;
+  return (
+    typeof reviewName === 'string' &&
+    reviewName.startsWith(expectedPrefix) &&
+    !reviewName.includes('..') &&
+    !reviewName.includes('?') &&
+    !reviewName.includes('#')
+  );
+}
+
 async function serveStatic(reqPath, res) {
   const cleanPath = reqPath === '/' ? '/index.html' : reqPath;
   const resolvedPath = path.resolve(PUBLIC_DIR, `.${cleanPath}`);
@@ -79,12 +90,15 @@ async function serveStatic(reqPath, res) {
   }
 }
 
-export function startServer(config, service) {
+export function startServer(config, service, extras = {}) {
+  const { analyticsService = null, profileService = null } = extras;
+
   const server = http.createServer(async (req, res) => {
     try {
       const url = new URL(req.url || '/', `http://${req.headers.host || `localhost:${config.port}`}`);
       const method = req.method || 'GET';
 
+      // --- Reviews & Watching ---
       if (method === 'GET' && url.pathname === '/api/state') {
         sendJson(res, 200, service.getPublicState());
         return;
@@ -143,13 +157,7 @@ export function startServer(config, service) {
           return;
         }
 
-        const expectedPrefix = `${config.accountId}/${config.locationId}/reviews/`;
-        if (
-          !reviewName.startsWith(expectedPrefix) ||
-          reviewName.includes('..') ||
-          reviewName.includes('?') ||
-          reviewName.includes('#')
-        ) {
+        if (!isValidReviewName(config, reviewName)) {
           sendJson(res, 400, { error: 'Invalid reviewName for configured GBP location.' });
           return;
         }
@@ -163,6 +171,145 @@ export function startServer(config, service) {
         return;
       }
 
+      // --- Feature 5: Settings & 4★ Approval Queue ---
+      if (method === 'PUT' && url.pathname === '/api/settings') {
+        const body = await readJsonBody(req);
+        const settings = await service.updateSettings({
+          holdFourStarComplaints: Boolean(body.holdFourStarComplaints),
+        });
+        sendJson(res, 200, { ok: true, settings });
+        return;
+      }
+
+      if (method === 'POST' && url.pathname === '/api/approvals/approve') {
+        const body = await readJsonBody(req);
+        const reviewName = typeof body.reviewName === 'string' ? body.reviewName.trim() : '';
+        const comment = typeof body.comment === 'string' ? body.comment.trim() : '';
+        if (!reviewName || !comment) {
+          sendJson(res, 400, { error: 'Both reviewName and comment are required.' });
+          return;
+        }
+        if (!isValidReviewName(config, reviewName)) {
+          sendJson(res, 400, { error: 'Invalid reviewName for configured GBP location.' });
+          return;
+        }
+        const result = await service.approvePendingReply(reviewName, comment);
+        sendJson(res, 200, {
+          ok: true,
+          ...result,
+          summary: service.getPublicState().summary,
+        });
+        return;
+      }
+
+      if (method === 'POST' && url.pathname === '/api/approvals/dismiss') {
+        const body = await readJsonBody(req);
+        const reviewName = typeof body.reviewName === 'string' ? body.reviewName.trim() : '';
+        if (!reviewName) {
+          sendJson(res, 400, { error: 'reviewName is required.' });
+          return;
+        }
+        if (!isValidReviewName(config, reviewName)) {
+          sendJson(res, 400, { error: 'Invalid reviewName for configured GBP location.' });
+          return;
+        }
+        const pendingApprovals = await service.dismissPendingApproval(reviewName);
+        sendJson(res, 200, {
+          ok: true,
+          pendingApprovals,
+          summary: service.getPublicState().summary,
+        });
+        return;
+      }
+
+      // --- Feature 4: Analytics ---
+      if (method === 'GET' && url.pathname === '/api/analytics/metrics') {
+        if (!analyticsService) {
+          sendJson(res, 501, { error: 'Analytics service is not configured.' });
+          return;
+        }
+        const days = Number.parseInt(url.searchParams.get('days') || '30', 10);
+        const refresh = url.searchParams.get('refresh') === '1';
+        const metrics = await analyticsService.getMetrics(days, { refresh });
+        sendJson(res, 200, metrics);
+        return;
+      }
+
+      if (method === 'GET' && url.pathname === '/api/analytics/keywords') {
+        if (!analyticsService) {
+          sendJson(res, 501, { error: 'Analytics service is not configured.' });
+          return;
+        }
+        const refresh = url.searchParams.get('refresh') === '1';
+        const keywords = await analyticsService.getKeywords({ refresh });
+        sendJson(res, 200, keywords);
+        return;
+      }
+
+      if (method === 'POST' && url.pathname === '/api/analytics/refresh') {
+        if (!analyticsService) {
+          sendJson(res, 501, { error: 'Analytics service is not configured.' });
+          return;
+        }
+        const data = await analyticsService.refreshAll();
+        sendJson(res, 200, data);
+        return;
+      }
+
+      // --- Feature 6: Profile, Special Hours & Health Check ---
+      if (method === 'GET' && url.pathname === '/api/profile') {
+        if (!profileService) {
+          sendJson(res, 501, { error: 'Profile service is not configured.' });
+          return;
+        }
+        const refreshProfile = url.searchParams.get('refresh') === '1';
+        const overview = await profileService.getOverview({ refreshProfile });
+        sendJson(res, 200, overview);
+        return;
+      }
+
+      if (method === 'PUT' && url.pathname === '/api/profile/special-hours') {
+        if (!profileService) {
+          sendJson(res, 501, { error: 'Profile service is not configured.' });
+          return;
+        }
+        const body = await readJsonBody(req);
+        if (!Array.isArray(body.specialHourPeriods)) {
+          sendJson(res, 400, { error: 'specialHourPeriods must be an array.' });
+          return;
+        }
+        const result = await profileService.updateSpecialHours(body.specialHourPeriods);
+        sendJson(res, result.ok ? 200 : 400, result);
+        return;
+      }
+
+      if (method === 'PUT' && url.pathname === '/api/profile/baseline') {
+        if (!profileService) {
+          sendJson(res, 501, { error: 'Profile service is not configured.' });
+          return;
+        }
+        const body = await readJsonBody(req);
+        await profileService.saveBaseline({
+          websiteUri: body.websiteUri,
+          primaryPhone: body.primaryPhone,
+          primaryCategory: body.primaryCategory,
+        });
+        const checked = await profileService.runHealthCheck();
+        sendJson(res, 200, { ok: true, ...checked });
+        return;
+      }
+
+      if (method === 'POST' && url.pathname === '/api/profile/health-check') {
+        if (!profileService) {
+          sendJson(res, 501, { error: 'Profile service is not configured.' });
+          return;
+        }
+        const checked = await profileService.runHealthCheck();
+        sendJson(res, 200, { ok: true, ...checked });
+        return;
+      }
+
+      // --- Static files ---
       if (method === 'GET') {
         await serveStatic(url.pathname, res);
         return;

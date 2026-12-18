@@ -11,11 +11,16 @@ COPY index.js ./
 COPY src ./src
 COPY public ./public
 
+# Prepare persistent data directory for non-root user
+RUN mkdir -p /app/data && chown -R node:node /app/data
+
 ENV NODE_ENV=production
 ENV HOST=0.0.0.0
 ENV PORT=3500
+ENV DATA_DIR=/app/data
 
 EXPOSE 3500
+VOLUME ["/app/data"]
 
 USER node
 
